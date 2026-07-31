@@ -50,57 +50,29 @@ In short: an automated deal radar with an explainable Buy/Wait policy, not a wis
 
 ## How You Built It
 
-### Development process
+The build order was inverted from a typical weekend demo: lock the agent loop first, then wrap a UI around something that already produced correct state.
 
-I started from the loop, not the UI:
+Everything hangs off one pipeline — **parse intent → fetch pages → extract facts → append history → judge → notify on change**. SAM went in early so deploy friction couldn’t quietly veto design. The HTTP surface stayed small (`/watches`, check, sources, decision, memory) until that loop returned real Buy/Wait on live retail HTML. Only then did the Market Watch shell get polish.
 
-**intent → fetch page → extract facts → append history → judge → (optional) notify**
+### Where the model sits
 
-Each arrow had to map to something durable on AWS. I put infrastructure in AWS SAM early so “how do we deploy?” wouldn’t quietly veto good design. The API contract stabilized next (`/watches`, `/watches/{id}/check`, `/watches/{id}/sources`, `/watches/{id}/decision`, `/memory`). Only after create → check → verdict worked end-to-end did the Market Watch frontend get serious polish (ticker, filters, sparklines, compare CTA).
+Nova is not a co-pilot in the UI. It is four narrow Converse calls with low temperature and strict shapes: intent → structured watch fields; cleaned page text + markup price candidates → title/price/stock; history + preference summary → Buy/Wait + confidence + reason; buy/skip events → a ≤100-word profile rewrite. If extraction can’t defend a number, the watch goes `unavailable` — silence beats a confident wrong price.
 
-### Key decisions
+Per-retailer CSS scrapers were rejected on purpose. Selectors die weekly. The path is fetch (direct, then ScraperAPI render, then premium escalation on hard domains), strip noise, harvest `og:` / price-like candidates, let Nova reconcile the selling price, honor `robots.txt`. Compare is a data-model choice, not a second product: one watch owns `sources[]`, and every run collapses them to `bestPrice` / `bestStore` before judgment.
 
-**1. Amazon Nova as structured intelligence, not a chatbot.**  
-Bedrock’s job in PricePilot is three narrow prompts with JSON (or short text) outputs:
+### The seam that actually mattered
 
-- **Intent parsing** — turn natural language into `{ target_price, intent, note }`.
-- **Product extraction** — from cleaned page text + markup price hints → `{ title, price, currency, in_stock }`.
-- **Deal verdict** — given history + memory summary → `{ decision: buy|wait, confidence, reason }`.
-- **Memory condensation** — fold a buy/skip event into a ≤100-word profile.
+API Gateway’s ~30s ceiling and JS-rendered product pages do not coexist politely. Create/check/sources therefore **persist + async-invoke** the `checker` (`InvocationType=Event`) and leave the dashboard polling `status`. The same `checker` is what EventBridge hits on the daily schedule — one worker, two triggers — so “Check now” and the overnight sweep cannot diverge.
 
-Temperature is pinned low. The Converse API keeps the integration boring and testable.
+Preference personalization stayed deliberately small: a short DynamoDB summary rewritten after decisions, not a retrieval stack. Enough to bias later verdicts; cheap enough to inspect when a judgment feels wrong.
 
-**2. No hand-written per-retailer scrapers.**  
-Selectors for every store would have burned the weekend and aged instantly. Instead: fetch HTML (direct or via ScraperAPI with JS render / premium escalation for protected domains), strip scripts/styles, harvest `og:title` / price-like candidates from markup, then let Nova reconcile the selling price. Respect `robots.txt` before fetch.
+### What broke in production and what we changed
 
-**3. Async boundary at API Gateway.**  
-Gateway’s ~30s ceiling is real. Protected pages are slower. So `POST /watches` and `POST .../check` / `.../sources` persist state and **asynchronously invoke** the `checker` Lambda (`InvocationType=Event`) with a longer timeout. The UI polls until `status` leaves `checking`.
+The first “works in curl, dead in the browser” failure was CORS: `ANY /{proxy+}` hung the JWT authorizer on `OPTIONS`. Explicit GET/POST/DELETE routes fixed preflight; path parsing stopped relying on `{proxy+}` parameters.
 
-**4. Dual trigger for the same worker.**  
-One `checker` function serves demos (**Check now**) and production automation (EventBridge schedule). Same code path, fewer surprises.
+Plain fetches died on anti-bot walls; render + premium escalation unblocked real listings, with per-source soft-fail so one dead retailer doesn’t poison the watch. Sparklines that looked empty on a single history point were a trust bug as much as a chart bug — draw the point, then grow slope.
 
-**5. Memory as a compact artifact.**  
-Not a vector database. A short natural-language summary in DynamoDB, rewritten by Nova after decisions. Cheap, inspectable, enough to personalize.
-
-**6. Compare as data model, not a separate product.**  
-A watch is `{ sources: [{ store, url, price, ... }], bestPrice, bestStore, history[], verdict }`. Adding a store is appending a source and re-running the checker.
-
-### Challenges and how we overcame them
-
-**CORS preflight vs Cognito.**  
-Routing `ANY /{proxy+}` forced the JWT authorizer onto `OPTIONS`. Browsers failed with “Failed to fetch” while `curl` looked fine. Fix: explicit GET/POST/DELETE routes so API Gateway answers OPTIONS without auth; parse `watchId` from the path instead of relying on `{proxy+}` path parameters.
-
-**Hostile / JS-rendered retail pages.**  
-Plain `urllib` died on anti-bot walls. ScraperAPI with `render=true`, and premium escalation when a normal render returns no price or errors, unblocked real retailers. Still fail soft per-source so one dead store doesn’t kill the watch.
-
-**False prices and empty charts.**  
-Early demos could look “smart” while being wrong. Tightened extraction with markup candidates; surface `unavailable` / NO PRICE when nothing trustworthy appears; sparklines draw even with one point so the card never looks broken, then gain slope as history grows.
-
-**SES sandbox + email casing.**  
-Cognito stored `sivaabishikth2025@gmail.com` while SES had verified `Sivaabishikth2025@gmail.com`. Sandbox identity checks treated that as unverified → silent non-delivery even when the app thought it “alerted.” Fix: recipient candidate fallback to the verified sender casing when it’s the same mailbox, plus verify both identities; log explicit `SES alert sent` lines.
-
-**Auth UX.**  
-Hosted UI works, but the Market Watch design needed an in-app login. Cognito `USER_PASSWORD_AUTH` + SignUp/ConfirmSignUp from the browser kept accounts real without breaking the product shell.
+The quietest outage was SES: Cognito email and the verified identity differed only by casing, sandbox treated them as different recipients, and the app claimed it had alerted while nothing arrived. Candidate fallback to the verified mailbox casing plus an explicit `SES alert sent` log line closed that gap.
 
 ## AWS Services Used
 
