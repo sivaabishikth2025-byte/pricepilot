@@ -98,20 +98,20 @@ A watch owns `sources[]` (store, URL, price, image, errors), plus `bestPrice` / 
 
 ### Challenges and how we overcame them
 
-**The alert that cries wolf.**  
-Anyone who has watched a product for weeks knows the failure mode: a bot that emails every tiny dip trains you to ignore it, which is worse than having no bot. Crossing “under $300” once is not the same as *this is actually a good moment to buy*. We treated notification as a state-change problem, not a scrape-complete problem — SES only fires when the verdict newly becomes Buy, or the price newly crosses the target. Quiet nights on the schedule are a feature. The dashboard can still show history updating without filling the inbox.
+**HTTP edge timeout vs agent runtime.**  
+API Gateway’s ~30s ceiling and a Bedrock + JS-rendered fetch do not fit in one request. Creating or refreshing a watch synchronously died on the stores people actually care about. We split planes: the `api` Lambda writes `status: checking` and returns immediately; it async-invokes `checker` (`InvocationType=Event`, 300s timeout) to finish fetch → extract → history → verdict. EventBridge hits that same worker on a schedule, so interactive checks and always-on sweeps share one code path instead of two diverging implementations.
 
-**A price without a story is useless.**  
-$379 on a Tuesday means nothing if you don’t remember last month’s floor. Early versions could extract a number and still leave you in the same emotional spot as refreshing the tab yourself. The fix was forcing every judgment through history: append the point, draw the trajectory, and make Nova argue from that series plus your target — not from a single screenshot of the page. Buy/Wait had to come with a reason you could disagree with, or it wasn’t judgment.
+**Structured Nova output under production noise.**  
+Converse calls that “usually” return JSON still occasionally wrap markdown, nest a field wrong, or omit a key. A free-form chat UI can shrug; a price agent cannot. Every Bedrock path in `bedrock.py` pins `temperature=0.0`, asks for a fixed schema (intent / extract / verdict / memory), and runs a defensive JSON extract + type coerce layer before DynamoDB writes. If extraction still fails, the source is marked `unavailable` instead of inventing a price; if the verdict call blips, a conservative target-compare heuristic fills in at low confidence so the schedule never leaves a watch silently empty.
 
-**The same kit lives on three URLs.**  
-Manufacturer page, marketplace listing, reseller “deal” — which one is real? Tracking them as three separate watches recreated the tab chaos I was trying to escape. We modeled comparison as one watch with many sources: every store is re-read, ranked into `bestPrice` / `bestStore`, and the verdict is about the market. If one retailer walls off or goes dark, the others keep the watch honest instead of declaring the whole product dead.
+**Retail HTML as an unreliable sensor.**  
+Plain `urllib` against modern product pages often returns challenge shells, empty root nodes, or prices that only exist after client render. Per-site CSS scrapers would have owned the weekend and broken next month. The fetch layer checks `robots.txt`, tries direct download, then escalates to JS render / premium when the page is clearly unusable, harvests markup hints (`og:title`, price-like candidates), and lets Nova reconcile the selling price from cleaned text. Failures are scoped per source so one walled retailer does not wipe `bestPrice` from the rest of the watch.
 
-**Retail pages do not want to be read by machines.**  
-This is the unglamorous truth of any price agent: public HTML is often a challenge wall, a JS shell, or a price that only appears after render. Building brittle CSS scrapers per store would have owned the weekend and aged overnight. We bet on fetch escalation plus Nova reconciling cleaned text and markup hints, and on failing soft — `unavailable` beats a confident wrong number. Honesty when the web won’t cooperate mattered more than pretending every URL works forever.
+**Authorizing the API without breaking the browser.**  
+Putting a Cognito JWT authorizer on a catch-all `ANY /{proxy+}` route also authorized CORS `OPTIONS`. Browsers never attach tokens to preflight, so the UI saw “Failed to fetch” while `curl` with a bearer token looked fine — a classic split-brain that wastes hours. Fix was explicit GET/POST/DELETE routes (OPTIONS stays unauthenticated at the gateway), path parsing for `watchId` inside the Lambda, and keeping JWT required on the real methods. Tenancy stays `userId = token.sub` on every DynamoDB key.
 
-**Speed for the human, patience for the agent.**  
-Clicking “watch this” should feel instant. Reading a hostile product page and asking Bedrock for a verdict does not. If those share one timeout, demos die on the hardest sites — exactly the boards people actually care about. Splitting a fast API from an async checker (and letting EventBridge hit that same worker later) is how the product stays responsive *and* still does the weekly chore while you’re offline.
+**Scheduled agents and alert idempotency.**  
+A daily sweep that emails on every “still Buy” is spam with AWS branding. The checker computes whether the situation is *newly* alert-worthy (verdict flipped to Buy, or price newly crossed the user’s target) before SES send, and logs an explicit `SES alert sent` line with subject when delivery succeeds. Sandbox identity quirks (verified sender vs Cognito email casing) were handled with recipient candidate fallbacks so a real Buy on a Jetson watch could actually leave the account.
 
 ## AWS Services Used
 
