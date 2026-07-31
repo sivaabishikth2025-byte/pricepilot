@@ -231,20 +231,32 @@ Failure modes are deliberate: extraction miss → `unavailable`; Bedrock blip on
 
 ## What You Learned
 
-**Nova earns more as four sealed contracts than as one clever prompt.**  
-The useful Bedrock move was pinning Converse to intent → extract → verdict → memory rewrite — hard output shapes, zero temperature, coerce before any DynamoDB write. Model drift becomes a failed stage in logs, not a chat that vaguely feels wrong. That pattern travels to any agent that mutates state.
+### Skills
 
-**EventBridge + async invoke is the agent topology.**  
-Scheduler and `InvocationType=Event` as two edges into one `checker` beat “build the demo, bolt on cron later.” Same fetch → Bedrock → history → SES path for on-demand and always-on. Dual-trigger workers beat dual codebases.
+**Typed agent stages under Bedrock.**  
+The skill this challenge sharpened was not calling a model — it was owning the full stage boundary: Converse in, sealed JSON/text out, coerce, write or soft-fail. Intent, extract, verdict, and memory rewrite each get their own contract at `temperature=0.0`. When Nova drifts, you get a failed stage in CloudWatch instead of a mushy chat. Same discipline applies to any agent that mutates DynamoDB.
 
-**Gateway timeout is an architecture constraint.**  
-Hostile HTML plus Bedrock extraction will not fit under the HTTP API ceiling. A fast authenticated control plane that only enqueues work, and a long-timeout worker that owns the sensor loop, is what keeps protected retailers in scope. Polling `checking` is fine; one-request-does-everything is not.
+**Control plane vs sensor plane under a hard HTTP ceiling.**  
+Designing so the JWT’d API only enqueues work (`status: checking` + async invoke) while a long-timeout worker owns fetch + Bedrock + SES. That split is a build skill: product latency and agent runtime stop fighting each other.
 
-**Partial observation beats per-site scrapers on a weekend clock.**  
-Escalate render, reconcile with Nova, mark `unavailable`, keep sibling sources alive. Cross-store `bestPrice` only stays honest when failure is local to a source — treating the public web as a lossy sensor, not a database.
+**Alert idempotency as correctness.**  
+Encoding *newly* Buy / *newly* under target before any send, and proving delivery in logs. Notification policy is not polish — it is how you keep a schedule from lying.
 
-**Alert policy is agent logic.**  
-SES is cheap to call and expensive to get wrong. Encode *newly* Buy / *newly* under target before send, prove delivery in logs. Messaging identity sits on the correctness path next to the verdict, or a daily schedule is just reputation damage with a Bedrock receipt.
+### AWS services
+
+**Amazon Bedrock (Nova Lite) + EventBridge Scheduler + Lambda** became the spine: Nova for structured judgment, Scheduler for the always-on edge, one `checker` Lambda as the shared worker. The discovery was service topology — Scheduler and `InvocationType=Event` as two edges into the same function — not stacking logos.
+
+**API Gateway + Cognito + DynamoDB + SES** stayed the control and report path: authorize, persist watches/memory by `sub`, interrupt only when the agent decides the world changed. SES sits on the correctness path next to the verdict; identity and send policy are not “email later.”
+
+**SAM** kept the whole graph deployable as one stack so the dual-trigger design could not quietly rot into console snowflakes.
+
+### Approaches
+
+**Dual-trigger worker.** One code path for “Check now” and for the daily sweep. Always-on is a trigger graph, not a second implementation.
+
+**Lossy-web sensor.** Escalate render when HTML is hostile, reconcile with Nova, mark `unavailable` per source, keep sibling stores alive. Partial observation beats owning CSS per retailer on a weekend clock.
+
+**Scope as architecture.** The Jetson re-check loop — watch → judge → notify — was the acceptance test. Anything that did not feed that loop got cut, which is why the AWS surface stayed coherent.
 
 ## Link to App or Repo
 
