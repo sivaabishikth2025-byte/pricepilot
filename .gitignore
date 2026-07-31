@@ -1,0 +1,25 @@
+# AWS SAM / build artifacts
+.aws-sam/
+frontend-deploy.zip
+*.zip
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local / secrets — never commit keys
+.env
+.env.*
+*.pem
+scripts/_*.json
+scripts/_*.html
+scripts/_*.txt
+scripts/_out.json
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

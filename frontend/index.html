@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PricePilot — Market Watch</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- LOGIN -->
+  <div id="loginScreen">
+    <div class="login-ticker" aria-hidden="true">
+      <svg viewBox="0 0 800 500" preserveAspectRatio="none">
+        <polyline class="grid-line" points="0,125 800,125" />
+        <polyline class="grid-line" points="0,250 800,250" />
+        <polyline class="grid-line" points="0,375 800,375" />
+        <path class="g" d="M0,300 L60,290 L120,310 L180,260 L240,270 L300,220 L360,235 L420,180 L480,195 L540,150 L600,165 L660,120 L720,135 L800,95" />
+        <path d="M0,400 L60,410 L120,395 L180,420 L240,405 L300,430 L360,415 L420,440 L480,425 L540,450 L600,435 L660,455 L720,445 L800,460" />
+      </svg>
+    </div>
+
+    <div class="login-card" id="loginForm">
+      <div class="login-brand">
+        <div class="login-brand-mark">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M3 17L9 11L13 15L21 7" stroke="white" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M15 7H21V13" stroke="white" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </div>
+        <div class="login-brand-text">Price<span>Pilot</span></div>
+      </div>
+
+      <div class="login-heading" id="formHeading">Welcome back</div>
+      <div class="login-sub" id="formSub">Sign in to see what Nova's been watching while you were away.</div>
+      <div class="login-error" id="loginError"></div>
+
+      <div class="field" id="nameField" hidden>
+        <label for="fullName">Name</label>
+        <input type="text" id="fullName" placeholder="Jane Rivera" autocomplete="name" />
+      </div>
+      <div class="field">
+        <label for="email">Email</label>
+        <input type="email" id="email" placeholder="you@example.com" autocomplete="username" />
+      </div>
+      <div class="field">
+        <label for="password">Password</label>
+        <input type="password" id="password" placeholder="••••••••" autocomplete="current-password" />
+      </div>
+      <div class="field" id="confirmField" hidden>
+        <label for="confirmPassword">Confirm password</label>
+        <input type="password" id="confirmPassword" placeholder="••••••••" autocomplete="new-password" />
+      </div>
+      <div class="field" id="codeField" hidden>
+        <label for="confirmCode">Verification code</label>
+        <input type="text" id="confirmCode" placeholder="6-digit code from your email" autocomplete="one-time-code" />
+      </div>
+
+      <button type="button" class="login-submit" id="loginSubmit">
+        <span class="submit-label" id="submitLabel">Sign in</span>
+        <span class="spinner"></span>
+      </button>
+
+      <div class="login-demo-note" id="demoNote">Real Cognito account — use the email you registered with.</div>
+      <div class="mode-switch" id="modeSwitch">
+        New to PricePilot? <a href="#" id="modeToggle">Create an account</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- APP -->
+  <div id="app">
+    <div class="ticker-wrap"><div class="ticker-track" id="tickerTrack"></div></div>
+
+    <header>
+      <div class="logo">
+        <div class="logo-mark">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M3 17L9 11L13 15L21 7" stroke="white" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M15 7H21V13" stroke="white" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </div>
+        <div>
+          <div class="logo-text">Price<span>Pilot</span></div>
+          <div class="market-status"><span class="dot"></span> <span id="syncStatus">WATCHING —</span></div>
+        </div>
+      </div>
+      <nav class="actions">
+        <div class="avatar" id="avatarBtn">PP</div>
+        <div class="avatar-menu" id="avatarMenu">
+          <div class="avatar-menu-item" id="userEmailLabel">—</div>
+          <div class="avatar-menu-item" id="signOutBtn">Sign out</div>
+        </div>
+      </nav>
+    </header>
+
+    <div class="stats-wrap">
+      <div class="stats">
+        <div class="stat">
+          <div class="stat-label">Live deals</div>
+          <div class="stat-value buy" id="statDeals">0</div>
+          <div class="stat-sub">worth acting on now</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Watching</div>
+          <div class="stat-value" id="statWatching">0</div>
+          <div class="stat-sub" id="statStores">across 0 retailers</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Checking</div>
+          <div class="stat-value" id="statChecking">0</div>
+          <div class="stat-sub">price reads in progress</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Memory</div>
+          <div class="stat-value" id="statMemory">—</div>
+          <div class="stat-sub">personal preferences learned</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="watch-form">
+      <div class="input-row">
+        <span class="input-step">01</span>
+        <div class="terminal-input">
+          <span class="prompt">&gt;</span>
+          <input type="url" id="linkInput" placeholder="Paste a product link — any store" />
+        </div>
+      </div>
+      <div class="input-row">
+        <span class="input-step">02</span>
+        <div class="terminal-input">
+          <span class="prompt">&gt;</span>
+          <input type="text" id="commandInput" placeholder='Tell Nova the target — e.g. "alert me under $250"' />
+          <button type="button" id="watchBtn">Watch it</button>
+        </div>
+      </div>
+      <div class="watch-hint" id="watchHint">Nova reads the page, sets your target, and starts tracking price history.</div>
+    </div>
+
+    <div class="memory-wrap">
+      <div class="memory-card">
+        <div class="memory-label">What PricePilot remembers about you</div>
+        <div class="memory-text" id="memoryText">Nothing yet — I'll learn as you add watches and mark buy/skip.</div>
+      </div>
+    </div>
+
+    <div class="section-head">
+      <h2>Your watchlist</h2>
+      <div class="section-actions">
+        <button type="button" class="ghost-btn" id="refreshAll">Check all now</button>
+        <span class="count" id="itemCount">0 items</span>
+      </div>
+    </div>
+
+    <div class="filter-bar">
+      <div class="filter-chip active" data-filter="all">All <span class="chip-count" id="count-all">0</span></div>
+      <div class="filter-chip buy-chip" data-filter="buy">Buy Now <span class="chip-count" id="count-buy">0</span></div>
+      <div class="filter-chip wait-chip" data-filter="wait">Wait <span class="chip-count" id="count-wait">0</span></div>
+      <div class="filter-divider"></div>
+      <select class="filter-select" id="storeFilter"><option value="all">All stores</option></select>
+      <select class="filter-select" id="sortSelect">
+        <option value="verdict">Sort: Verdict</option>
+        <option value="price-asc">Sort: Price ↑</option>
+        <option value="price-desc">Sort: Price ↓</option>
+        <option value="name">Sort: Name</option>
+      </select>
+      <div class="filter-spacer"></div>
+      <span class="filter-clear" id="filterClear">Clear filters</span>
+    </div>
+
+    <div class="grid" id="grid"></div>
+
+    <footer>
+      <span>PricePilot · Nova-powered verdicts · <a href="privacy.html">Privacy</a> · <a href="terms.html">Terms</a></span>
+      <span id="clock"></span>
+    </footer>
+  </div>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

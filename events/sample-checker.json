@@ -1,0 +1,5 @@
+{
+  "comment": "Empty event = sweep all watches. Add userId+watchId to check just one.",
+  "userId": "demo-user",
+  "watchId": "REPLACE_WITH_A_REAL_WATCH_ID"
+}

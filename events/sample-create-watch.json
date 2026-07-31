@@ -1,0 +1,11 @@
+{
+  "version": "2.0",
+  "routeKey": "POST /watches",
+  "rawPath": "/watches",
+  "headers": { "content-type": "application/json", "x-user-id": "demo-user", "x-user-email": "you@example.com" },
+  "requestContext": {
+    "http": { "method": "POST", "path": "/watches" }
+  },
+  "body": "{\"url\": \"https://www.example.com/product/headphones\", \"text\": \"alert me under $250\"}",
+  "isBase64Encoded": false
+}

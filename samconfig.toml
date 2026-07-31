@@ -1,0 +1,11 @@
+version = 0.1
+
+[default.deploy.parameters]
+stack_name = "pricepilot"
+resolve_s3 = true
+s3_prefix = "pricepilot"
+region = "us-east-1"
+capabilities = "CAPABILITY_IAM"
+confirm_changeset = true
+# Provide your SES-verified sender to enable email alerts, e.g.:
+# parameter_overrides = "SenderEmail=alerts@yourdomain.com"

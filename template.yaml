@@ -1,0 +1,285 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  PricePilot - an AI price-drop watchdog. A scheduled Lambda re-checks products
+  across stores, Amazon Nova (Bedrock) reads each page and gives a personalized
+  Buy Now / Wait verdict using per-user memory, and Amazon SES sends deal alerts.
+
+Parameters:
+  BedrockModelId:
+    Type: String
+    Default: amazon.nova-lite-v1:0
+    Description: Amazon Nova model id used for extraction and deal verdicts.
+  SenderEmail:
+    Type: String
+    Default: ""
+    Description: SES-verified "From" address used for deal alert emails.
+  ScraperApiKey:
+    Type: String
+    Default: ""
+    NoEcho: true
+    Description: >
+      Optional ScraperAPI key. When set, product pages are fetched through a
+      real browser (JS rendering + anti-bot) so PricePilot works on any retailer.
+  CheckSchedule:
+    Type: String
+    Default: rate(1 day)
+    Description: How often the checker sweeps all watches (EventBridge Scheduler expression).
+
+Conditions:
+  HasSender: !Not [!Equals [!Ref SenderEmail, ""]]
+
+Globals:
+  Function:
+    Runtime: python3.12
+    MemorySize: 256
+    Timeout: 30
+    Architectures: [arm64]
+    Environment:
+      Variables:
+        WATCHES_TABLE: !Ref WatchesTable
+        MEMORY_TABLE: !Ref MemoryTable
+        BEDROCK_MODEL_ID: !Ref BedrockModelId
+        SCRAPER_API_KEY: !Ref ScraperApiKey
+
+Resources:
+  # ---------------------------------------------------------------- Data ---- #
+  WatchesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: userId
+          AttributeType: S
+        - AttributeName: watchId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: userId
+          KeyType: HASH
+        - AttributeName: watchId
+          KeyType: RANGE
+
+  MemoryTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: userId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: userId
+          KeyType: HASH
+
+  # ------------------------------------------------------------- Identity --- #
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub "${AWS::StackName}-users"
+      AutoVerifiedAttributes: [email]
+      UsernameAttributes: [email]
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireUppercase: false
+          RequireSymbols: false
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      ClientName: !Sub "${AWS::StackName}-web"
+      GenerateSecret: false
+      SupportedIdentityProviders: [COGNITO]
+      ExplicitAuthFlows:
+        - ALLOW_USER_PASSWORD_AUTH
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthFlows: [implicit]
+      AllowedOAuthScopes: [openid, email, profile]
+      CallbackURLs:
+        - !Sub "https://${SiteDistribution.DomainName}"
+        - !Sub "https://${SiteDistribution.DomainName}/index.html"
+        - http://localhost:8000
+        - http://localhost:8000/index.html
+      LogoutURLs:
+        - !Sub "https://${SiteDistribution.DomainName}"
+        - http://localhost:8000
+
+  UserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      Domain: !Sub "pricepilot-${AWS::AccountId}"
+
+  # ------------------------------------------------------------------ API --- #
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins: ["*"]
+        AllowHeaders: [authorization, content-type, x-user-id, x-user-email]
+        AllowMethods: [GET, POST, DELETE, OPTIONS]
+      Auth:
+        Authorizers:
+          CognitoAuth:
+            IdentitySource: "$request.header.Authorization"
+            JwtConfiguration:
+              issuer: !Sub "https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}"
+              audience:
+                - !Ref UserPoolClient
+        DefaultAuthorizer: CognitoAuth
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: app/
+      Handler: api.handler
+      Environment:
+        Variables:
+          CHECKER_FUNCTION: !Ref CheckerFunction
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref WatchesTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref MemoryTable
+        - LambdaInvokePolicy:
+            FunctionName: !Ref CheckerFunction
+        - Statement:
+            - Effect: Allow
+              Action: [bedrock:InvokeModel]
+              Resource: "*"
+      # Explicit methods only (no ANY) so API Gateway auto-handles the CORS
+      # preflight OPTIONS without requiring the Cognito authorizer.
+      Events:
+        Get:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /{proxy+}
+            Method: GET
+        Post:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /{proxy+}
+            Method: POST
+        Delete:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /{proxy+}
+            Method: DELETE
+
+  CheckerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: app/
+      Handler: checker.handler
+      Timeout: 300
+      MemorySize: 512
+      Environment:
+        Variables:
+          SENDER_EMAIL: !Ref SenderEmail
+          DASHBOARD_URL: !Sub "https://${SiteDistribution.DomainName}"
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref WatchesTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref MemoryTable
+        - Statement:
+            - Effect: Allow
+              Action: [bedrock:InvokeModel]
+              Resource: "*"
+            - Effect: Allow
+              Action: [ses:SendEmail, ses:SendRawEmail]
+              Resource: "*"
+      Events:
+        DailySweep:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: !Ref CheckSchedule
+
+  # -------------------------------------------------- Static site hosting --- #
+  SiteBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  SiteOAC:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub "${AWS::StackName}-oac"
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  SiteDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        DefaultRootObject: index.html
+        PriceClass: PriceClass_100
+        Origins:
+          - Id: s3-site
+            DomainName: !GetAtt SiteBucket.RegionalDomainName
+            OriginAccessControlId: !Ref SiteOAC
+            S3OriginConfig:
+              OriginAccessIdentity: ""
+        DefaultCacheBehavior:
+          TargetOriginId: s3-site
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD, OPTIONS]
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6  # Managed-CachingOptimized
+        CustomErrorResponses:
+          - ErrorCode: 403
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+          - ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+
+  SiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref SiteBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowCloudFrontRead
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub "${SiteBucket.Arn}/*"
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub "arn:aws:cloudfront::${AWS::AccountId}:distribution/${SiteDistribution}"
+
+Outputs:
+  ApiBaseUrl:
+    Description: Base URL for the PricePilot HTTP API.
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  DashboardUrl:
+    Description: Public HTTPS URL of the dashboard (CloudFront).
+    Value: !Sub "https://${SiteDistribution.DomainName}"
+  SiteBucketName:
+    Description: S3 bucket that hosts the dashboard files.
+    Value: !Ref SiteBucket
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  HostedUiDomain:
+    Description: Cognito Hosted UI domain for sign-in.
+    Value: !Sub "https://pricepilot-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com"
+  SenderConfigured:
+    Value: !If [HasSender, "yes", "no - set SenderEmail to enable email alerts"]

@@ -1,0 +1,3 @@
+# PricePilot Lambda dependencies.
+# boto3 is provided by the AWS Lambda Python runtime, and everything else uses
+# the Python standard library (urllib, gzip, re) so there is no build step.
