@@ -231,23 +231,20 @@ Failure modes are deliberate: extraction miss → `unavailable`; Bedrock blip on
 
 ## What You Learned
 
-**Bedrock is more useful as a typed step than as a personality.**  
-I already knew how to call models. What this challenge forced was treating Amazon Nova like a stage in a pipeline: Converse in, schema out, coerce, write to DynamoDB, move on. Intent, extract, verdict, and memory rewrite are four different contracts on the same model ID. That approach made the agent debuggable in CloudWatch without building an evaluation harness — a bad JSON blob is a failed stage, not a “weird chat.”
+**Amazon Bedrock + Amazon Nova Lite as callable agent stages.**  
+I had used LLMs before; what was new here was wiring Nova through the **Bedrock Converse API** as four production stages — intent parse, page extract, Buy/Wait verdict, memory rewrite — each with a fixed JSON/text contract and `temperature=0.0`. The skill was not “prompting,” it was treating the model like a typed worker behind IAM (`bedrock:InvokeModel`), with coerce-and-fail-soft around every response so DynamoDB never stores a hallucinated price.
 
-**Always-on is a trigger design problem, not a bigger prompt.**  
-The interesting AWS move was EventBridge Scheduler sharing one `checker` with on-demand async invoke from the API. Same fetch → Bedrock → history → SES path; two wake-ups. Once that clicked, “agent” stopped meaning a chatbot and started meaning a worker with a schedule plus an interactive kick. The product only kills the weekly chore if the schedule path is first-class, not a leftover cron bolted on after the demo works.
+**EventBridge Scheduler as the always-on half of a dual-trigger agent.**  
+I knew cron-shaped jobs; what I locked in on this challenge was **Amazon EventBridge Scheduler** (`ScheduleV2` in SAM) invoking the same `checker` Lambda that the API async-invokes for “Check now.” That service-level pattern — one worker, schedule + event — is what turned a demo refresh into an agent that still runs when the browser is closed. The approach discovery: always-on is a trigger graph, not a longer system prompt.
 
-**Control-plane latency and agent latency have to be designed apart.**  
-API Gateway’s ceiling is not a footnote — it decides whether protected retail pages are in scope. Splitting a fast JWT’d `api` from a long-running `checker` is an approach I’ll reuse anywhere the browser needs snappy writes while the system still has to scrape, reason, and side-effect. Polling `status: checking` is boring infrastructure; it’s also what makes serverless agents feel like products instead of timeouts.
+**SAM + HTTP API + Cognito JWT as a control plane.**  
+Shipping the whole backend as one **AWS SAM / CloudFormation** stack forced a cleaner split than ad-hoc console clicking: Cognito issues the JWT, API Gateway authorizes, `api` Lambda stays under the gateway timeout, DynamoDB keys by `sub`. The hard skill was designing that plane so CORS preflight stays unauthenticated while real methods stay locked — without which the Netlify UI and the AWS edge never agree.
 
-**Treat the public web as a sensor with dropout, not a database.**  
-Per-retailer scrapers are a trap when the weekend is the deadline. The durable approach was escalate fetch → feed Nova cleaned text plus markup candidates → fail soft per source → keep `bestPrice` honest across the sources that still work. Building agents that read the open web means designing for partial observation: `unavailable` is a valid system state, inventing a price is not.
+**SES as part of agent correctness, not “email later.”**  
+**Amazon SES** sat on the critical path of “did the agent actually report back?” Learning (the non-beginner version): sandbox identity, From/To rules, and delivery logging are agent semantics. We only send when a watch *newly* becomes Buy or *newly* crosses target, then log `SES alert sent` with the subject. Without that policy, a daily EventBridge sweep is just spam infrastructure with a Bedrock receipt.
 
-**Notification policy is part of the agent, not a SES afterthought.**  
-A scheduled Lambda that “successfully” emails every day is a broken agent. Encoding *newly* Buy / *newly* under target before `SendEmail`, plus explicit delivery logs, is the difference between an always-on watchdog and spam infrastructure. SES sandbox quirks were a reminder that messaging identity is in the critical path of agent correctness, not ops trivia.
-
-**Scope is an architecture decision.**  
-The Jetson re-check loop was the acceptance test. Anything that didn’t feed watch → judge → interrupt got cut. That constraint is what kept SAM, DynamoDB shape, and the four Nova prompts coherent instead of drifting into a shopping “platform.”
+**Approach: unreliable web sensor + explainable judgment.**  
+The durable approach from the weekend: escalate fetch when HTML is a challenge shell, let Nova reconcile cleaned text and markup candidates, fail per-source to `unavailable`, judge from history + compact memory, interrupt only on state change. Skills that compound: partial-observation design, alert idempotency, and keeping product scope tied to one loop — watch → judge → notify — so the AWS surface area stays coherent.
 
 ## Link to App or Repo
 
