@@ -14,23 +14,32 @@ I wanted something that would take that ritual off my plate: remember the URL, r
 
 That’s how PricePilot started.
 
-## Vision & What the App Does
+## Vision
 
-**Purpose:** PricePilot is a personal price-drop watchdog. You point it at a product, tell it your intent in plain English, and it watches for you — across stores if you want — then tells you **Buy Now** or **Wait**, with a reason and a confidence level. When a watch newly becomes a real buy, it can email you so you don’t have to live inside the dashboard.
+The vision is simple: price anxiety shouldn’t require a second job.
 
-**Problem it solves:** The gap between *seeing a price* and *knowing whether to act*. Static “alert me below $X” tools are better than nothing, but they still train you to chase numbers. PricePilot is built for the messier truth: the same dollar amount can be a steal or a trap depending on history, how you usually shop, and whether another retailer is cheaper today.
+Most “alerts” only ask whether a number crossed a line you typed once and forgot about. That’s not how real buying decisions work. The same $379 can be a win or a trap depending on history, the other store selling the same kit, and whether you usually wait for deeper cuts.
 
-**What you do with it:**
+PricePilot’s north star is a **judgment layer on top of tracking** — an assistant that owns the weekly re-check ritual and only interrupts when acting is smarter than waiting. Private to you. Automatic when you’re busy. Honest when it can’t read a public price.
 
-1. Sign in, paste a product URL, and type something like *“alert me under $250”* or *“tell me when it’s a good deal.”*
-2. PricePilot creates the watch immediately, then reads the page in the background (so slow or protected sites don’t time out in your browser).
-3. You get a card with the title, current price, a price-history sparkline, and a Buy/Wait verdict.
-4. Click **Add store to compare**, paste the same product on another retailer, and it marks the best price.
-5. Mark **I bought it** or **Skip** — that feedback becomes private memory, so later verdicts sound less generic and more like *your* shopping style.
+## What the App Does
 
-One job: stop the weekly re-check loop and replace it with a decision you can trust.
+PricePilot is a personal price-drop watchdog.
 
-## How I Built It
+You paste a product URL and say what you want in plain English — *“alert me under $250”* or *“tell me when it’s a good deal.”* Amazon Nova turns that into a structured target. The app fetches the page, extracts what you’d actually pay, stores history, and returns a **Buy Now** or **Wait** verdict with a reason and confidence. When a watch newly becomes a real buy, it can email you.
+
+In practice:
+
+1. Sign in and add a watch (link + plain-English intent).
+2. The card appears immediately, then fills in as the background checker reads the page.
+3. You see title, price, sparkline, and the verdict on the Market Watch dashboard.
+4. **Add store to compare** attaches another retailer’s URL to the same watch; best price wins.
+5. **I bought it** / **Skip** updates per-user memory so later advice tracks how you actually shop.
+6. EventBridge keeps checking on a schedule so the chore stays done even when you forget the tab.
+
+One job: replace blind refreshing with a decision you can trust.
+
+## How You Built It
 
 I treated the weekend like a product constraint, not a hackathon buffet. If a feature didn’t serve “watch → judge → notify,” it didn’t ship.
 
@@ -60,26 +69,24 @@ I sketched the loop first: **intent → extract → history → verdict → aler
 
 **Auth UX vs Hosted UI.** The product needed a real account boundary for private memory. Cognito stayed; the Market Watch login form talks to Cognito directly so the experience matches the app instead of bouncing people through a generic hosted page.
 
-## AWS Services Used / Architecture Overview
+## AWS Services Used
 
-PricePilot is a small serverless loop: **authenticate → accept intent → read the product page → judge the deal → remember the user → notify when it matters.** Amazon Nova is the judgment layer; the rest of AWS is the plumbing that makes it run without me babysitting tabs.
-
-### AWS services used
-
-| Service | Why it’s in the stack |
+| Service | Role in PricePilot |
 | --- | --- |
-| **Amazon Bedrock (Amazon Nova Lite)** | The “brain”: parses plain-English targets (*“alert me under $250”*), extracts title/price from fetched pages, returns Buy Now / Wait + confidence + reason, and rewrites each user’s short memory profile |
-| **AWS Lambda (`api`)** | Dashboard backend — create watches, add compare URLs, decisions, memory reads; queues long work so the browser never waits on a 40–90s scrape |
-| **AWS Lambda (`checker`)** | The agent worker — re-fetches every source, updates history, asks Nova for a fresh verdict, emails via SES when a watch newly becomes a Buy |
-| **Amazon EventBridge Scheduler** | Hands-off trigger — fires `checker` on a schedule (daily by default) so watches keep updating when nobody is online |
-| **Amazon DynamoDB** | Per-user watches, multi-store sources, price history, and memory profiles |
-| **Amazon Cognito** | Sign-up / sign-in; JWT authorizer on the API so one user’s memory and watches stay private |
-| **Amazon API Gateway (HTTP API)** | Authenticated REST surface the Market Watch UI calls |
-| **Amazon SES** | Transactional deal-alert email when the verdict flips to Buy |
-| **Amazon S3 + CloudFront** | Static app asset hosting path (alongside the public Netlify URL) |
-| **AWS SAM** | Single template that deploys roles, tables, functions, API, Cognito, and the schedule together |
+| **Amazon Bedrock (Amazon Nova Lite)** | Parses plain-English targets, extracts title/price from pages, returns Buy Now / Wait + confidence + reason, rewrites per-user memory |
+| **AWS Lambda (`api`)** | Dashboard backend — watches, compare URLs, decisions, memory; queues long scrapes off the request path |
+| **AWS Lambda (`checker`)** | Agent worker — re-fetches sources, updates history, asks Nova for verdicts, emails via SES on a new Buy |
+| **Amazon EventBridge Scheduler** | Fires `checker` on a schedule so watches update when nobody is online |
+| **Amazon DynamoDB** | Watches, multi-store sources, price history, memory profiles |
+| **Amazon Cognito** | Sign-up / sign-in; JWT authorizer so each user’s data stays private |
+| **Amazon API Gateway (HTTP API)** | Authenticated REST API for the Market Watch UI |
+| **Amazon SES** | Deal-alert email when a watch newly becomes Buy |
+| **Amazon S3 + CloudFront** | Static app asset hosting path |
+| **AWS SAM** | Deploys the stack (roles, tables, functions, API, Cognito, schedule) as one template |
 
-### Architecture overview
+## Architecture Overview
+
+PricePilot is a serverless loop: **authenticate → accept intent → read the product page → judge the deal → remember the user → notify when it matters.** Nova is the judgment layer; the other services are the plumbing.
 
 ```mermaid
 flowchart LR
@@ -104,20 +111,20 @@ flowchart LR
   CHK -->|Buy alert| SES --> U
 ```
 
-**Interactive path:** Browser authenticates with Cognito → calls API Gateway → `api` Lambda talks to Nova + DynamoDB. Creating a watch, adding a store to compare, or hitting **Check now** also **asynchronously invokes** `checker` so page fetches that take longer than API Gateway’s limit still finish.
+**Interactive path:** Browser → Cognito JWT → API Gateway → `api` Lambda → Nova + DynamoDB. Create watch, add compare store, or **Check now** also async-invokes `checker` so long fetches don’t hit API Gateway’s timeout.
 
-**Automatic path:** EventBridge Scheduler invokes the **same** `checker` Lambda on a cadence. No user click required — history grows, verdicts refresh, and SES fires only when a watch *newly* becomes worth buying.
+**Automatic path:** EventBridge Scheduler invokes the same `checker` on a cadence. History grows, verdicts refresh, SES fires only when a watch *newly* becomes worth buying.
 
 ### How the agent is triggered
 
-In this app the “agent” is the `checker` Lambda (plus Nova inside it). It is triggered in exactly two ways:
+The “agent” is the `checker` Lambda (with Nova inside it). Two triggers:
 
-1. **On demand (user-driven)** — `api` calls `lambda:Invoke` with `InvocationType=Event` after watch create / add-source / check-now.
-2. **On a schedule (system-driven)** — EventBridge Scheduler rule created by SAM (`rate(1 day)` by default) targets `checker` directly.
+1. **On demand** — `api` invokes `checker` asynchronously after watch create / add-source / check-now.
+2. **On a schedule** — EventBridge Scheduler (`rate(1 day)` by default) targets `checker` directly.
 
-That dual trigger is intentional: demos stay snappy with **Check now**, and the annoying weekly task stays solved when you forget the app exists.
+That dual path keeps demos snappy and the weekly chore solved when you forget the app exists.
 
-*(Architecture diagram image for Builder Center upload: `docs/pricepilot-architecture.png` in the repo.)*
+*(Diagram image for upload: `docs/pricepilot-architecture.png` in the repo.)*
 
 ## What You Learned
 
