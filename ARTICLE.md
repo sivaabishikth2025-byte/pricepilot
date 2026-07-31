@@ -32,22 +32,21 @@ The non-negotiables baked into that vision:
 
 ## What the App Does
 
-PricePilot is a personal price-drop watchdog with an AI judgment layer.
+PricePilot replaces the weekly re-check loop with a closed decision system: **observe price → situate it in history → compare retailers → judge Buy vs Wait → interrupt only when that judgment flips.**
 
-### Core user journey
+You don’t babysit thresholds in a spreadsheet. You hand it a product URL and an intent in natural language; Nova compiles that into a structured watch. From then on the system owns the chore.
 
-1. **Sign up / sign in** through Amazon Cognito (email + password, with verification). Each account gets an isolated data plane in DynamoDB.
-2. **Add a watch** by pasting a product URL and typing intent in plain English — *“alert me under $250”*, *“tell me when it’s a good deal”*, *“ping me under 300.”* You don’t fill a rigid form of currency dropdowns; Nova interprets the sentence.
-3. **Immediate acknowledgment, deferred work.** The UI creates the watch instantly in a `checking` state so the browser isn’t held hostage by a 40–90 second scrape. A background `checker` Lambda does the heavy lifting.
-4. **Live card.** Once the page is read, the Market Watch dashboard shows product title, current price, best store, a price-history sparkline, and a **Buy Now** or **Wait** badge with confidence and a one-line reason.
-5. **Cross-store compare.** **Add store to compare** attaches another retailer’s URL to the *same* watch. PricePilot re-reads all sources and marks the best price. This is how you put NVIDIA Marketplace and Amazon on one decision surface instead of two tabs.
-6. **Teach memory.** **I bought it** or **Skip** writes an outcome into your memory profile. Future verdicts receive that summary as context, so the system can bias toward how you actually shop.
-7. **Hands-off alerts.** On a schedule (and on demand), the checker re-evaluates. When a watch *newly* becomes a Buy — or newly crosses your target — Amazon SES emails you a short alert with the verdict and a link back to the dashboard.
+**Observation.** Each watch binds one or more live product URLs. On every run the checker fetches those pages, extracts the price a shopper would actually pay, and appends a point to a durable history series. The sparkline is that series made visible — evidence, not chrome.
 
-### What “done” looks like for the annoying task
+**Comparison.** The same SKU rarely lives at one address. Multi-store URLs sit on a single watch: every source is re-read, ranked, and collapsed into `bestPrice` / `bestStore` so the verdict is about the market, not whichever tab you opened last.
 
-Before: open three tabs, guess, close, repeat next week.  
-After: the system owns the loop; you only show up when there’s a reasoned Buy, or when you want to steer memory / add another store.
+**Judgment.** Crossing a dollar line is not the product. Nova receives best price, target/intent, history trajectory, and a compact profile of how you tend to buy — then returns **Buy Now** or **Wait** with confidence and a concrete reason (true floors, shallow discounts, “under target but not historically special,” and so on).
+
+**Selective interruption.** Alerts fire on *state change*: newly Buy, or newly across your target. Scheduled sweeps can update history quietly. Email ends “I’ll check again tomorrow”; it does not narrate every scrape.
+
+**Adaptation.** Recorded outcomes (bought vs skipped) fold back into that private profile so later judgments track your real discount tolerance — without turning the product into an open-ended chat.
+
+In short: an automated deal radar with an explainable Buy/Wait policy, not a wishlist with notifications taped on.
 
 ## How You Built It
 
@@ -235,5 +234,3 @@ Failure modes are deliberate: extraction miss → `unavailable`; Bedrock blip on
 
 - **Live app:** https://priceplot.netlify.app  
 - **Public GitHub repository:** https://github.com/sivaabishikth2025-byte/pricepilot  
-
-To reproduce the story in the product: sign up → add a product URL with a plain-English target → optionally **Add store to compare** → **Check now** → mark buy/skip to grow memory → wait for schedule or force a check when you want an SES alert on a real Buy.
