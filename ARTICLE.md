@@ -93,7 +93,7 @@ own. Finally, SAM kept a fairly rich architecture (nine services) reproducible i
 ## Link to App or Repo
 
 - **Live dashboard:** https://dxhalccq20hsa.cloudfront.net
-- **Repository:** _add your public GitHub repo URL here_
+- **Repository:** https://github.com/sivaabishikth2025-byte/pricepilot
 
 > Deployed on AWS (us-east-1). Sign up with an email on the dashboard to try it: add a product URL,
 > type a plain-English target like *"alert me under $250"*, and hit **Check now** to see the price
