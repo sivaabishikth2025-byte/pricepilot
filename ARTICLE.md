@@ -231,15 +231,23 @@ Failure modes are deliberate: extraction miss → `unavailable`; Bedrock blip on
 
 ## What You Learned
 
-**Put the model where contracts are tight.** Nova earns its keep as a parser and a judge with JSON boundaries — not as an open-ended chat bolted onto a CRUD app. That kept evaluation (Pass/Fail for “does it work?”) straightforward: you can see the watch, the history, the verdict, and the email path.
+**Bedrock is more useful as a typed step than as a personality.**  
+I already knew how to call models. What this challenge forced was treating Amazon Nova like a stage in a pipeline: Converse in, schema out, coerce, write to DynamoDB, move on. Intent, extract, verdict, and memory rewrite are four different contracts on the same model ID. That approach made the agent debuggable in CloudWatch without building an evaluation harness — a bad JSON blob is a failed stage, not a “weird chat.”
 
-**Serverless timeouts are product design.** The async checker wasn’t a nice-to-have; it was the difference between “works on Amazon” and “works on protected enterprise marketplaces.” EventBridge then turned the same worker into the actual chore-killer.
+**Always-on is a trigger design problem, not a bigger prompt.**  
+The interesting AWS move was EventBridge Scheduler sharing one `checker` with on-demand async invoke from the API. Same fetch → Bedrock → history → SES path; two wake-ups. Once that clicked, “agent” stopped meaning a chatbot and started meaning a worker with a schedule plus an interactive kick. The product only kills the weekly chore if the schedule path is first-class, not a leftover cron bolted on after the demo works.
 
-**Seams beat slogans.** CORS + JWT, SES sandbox identity casing, anti-bot HTML, and empty sparklines taught more than any architecture slide. Logging `SES alert sent` with the real subject line mattered as much as the prompt text.
+**Control-plane latency and agent latency have to be designed apart.**  
+API Gateway’s ceiling is not a footnote — it decides whether protected retail pages are in scope. Splitting a fast JWT’d `api` from a long-running `checker` is an approach I’ll reuse anywhere the browser needs snappy writes while the system still has to scrape, reason, and side-effect. Polling `status: checking` is boring infrastructure; it’s also what makes serverless agents feel like products instead of timeouts.
 
-**Personalization can be small.** A hundred-word memory summary, updated on buy/skip, changed the feel of verdicts without a recommendation platform.
+**Treat the public web as a sensor with dropout, not a database.**  
+Per-retailer scrapers are a trap when the weekend is the deadline. The durable approach was escalate fetch → feed Nova cleaned text plus markup candidates → fail soft per source → keep `bestPrice` honest across the sources that still work. Building agents that read the open web means designing for partial observation: `unavailable` is a valid system state, inventing a price is not.
 
-**One annoying task is a feature filter.** Every time scope tried to creep (“portfolio analytics,” “coupon scraping,” “social sharing”), the original Tuesday-night Jetson loop pulled it back: watch, judge, notify.
+**Notification policy is part of the agent, not a SES afterthought.**  
+A scheduled Lambda that “successfully” emails every day is a broken agent. Encoding *newly* Buy / *newly* under target before `SendEmail`, plus explicit delivery logs, is the difference between an always-on watchdog and spam infrastructure. SES sandbox quirks were a reminder that messaging identity is in the critical path of agent correctness, not ops trivia.
+
+**Scope is an architecture decision.**  
+The Jetson re-check loop was the acceptance test. Anything that didn’t feed watch → judge → interrupt got cut. That constraint is what kept SAM, DynamoDB shape, and the four Nova prompts coherent instead of drifting into a shopping “platform.”
 
 ## Link to App or Repo
 
