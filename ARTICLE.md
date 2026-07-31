@@ -1,100 +1,107 @@
-# Weekend Annoying Task Challenge: PricePilot
+# Weekend Challenge: Turn One Annoying Task Into an App: PricePilot
 
-> **Tag:** `#productivity` (also add `apps` if you submit under the original T&C wording)
->
-> **Title options** — use whichever matches the version of the rules you're submitting under:
-> - "Weekend Annoying Task Challenge: PricePilot"
-> - "Weekend Challenge: Turn One Annoying Task Into an App: PricePilot"
+**Suggested tags:** `apps` · `#productivity`  
+*(Use whichever tag the live challenge page requires.)*
+
+**Publish window reminder:** July 31, 2026 12:00 AM PT – August 3, 2026 1:00 PM PT
 
 ---
 
 ## Vision & What the App Does
 
-Every week I do the same small, joyless dance: open five product pages, eyeball whether today's
-"sale" is actually a good price, half-remember what it cost last month, and either buy too early or
-miss the drop entirely. It's a tiny task, but it quietly repeats forever and it costs real money.
+Every week I wasted time on the same small chore: opening product tabs, guessing whether a “sale” was real, forgetting last month’s price, and either buying too early or missing the drop. It never felt like a big task — which is exactly why it kept eating my week.
 
-**PricePilot** kills that chore. You paste a product link and tell it what you want in plain
-English — *"alert me under $250"* or *"tell me when it's a good deal."* From then on it watches the
-price for you, every day, on its own. When something is genuinely worth buying, it emails you a
-clear verdict: **Buy Now** or **Wait**, with a one-sentence reason and a confidence level.
+**PricePilot** turns that annoyance into one clear job done well: *watch a price and tell me when to actually buy.*
 
-The important word is *automatically*. PricePilot isn't a calculator you open when you remember to;
-it's a background watchdog. Three things make it feel less like a script and more like an assistant:
+You paste a product link and type what you want in plain English — for example, *“alert me under $250”* or *“tell me when it’s a good deal.”* Amazon Nova parses that into a structured target. PricePilot then checks the page (and other stores you add for comparison), tracks price history, and returns a **Buy Now** or **Wait** verdict with a short reason and a confidence level. When a genuine deal appears, it can email you automatically.
 
-1. **It reads (almost) any store.** Instead of a fragile, per-site scraper, PricePilot fetches the
-   product page and lets **Amazon Nova** read it to pull out the product name, current price, and
-   image. Point it at different retailers and it just works.
-2. **It judges deals, not just thresholds.** A dumb alert fires the moment a price dips under a
-   number. PricePilot looks at the tracked price history and asks Nova whether *this* is actually a
-   good moment — e.g. *"$229, lowest in 52 days, buy now"* versus *"hit your target, but it's
-   usually ~$40 cheaper on holidays — wait."*
-3. **It remembers you.** Each user has a private memory profile. As you add watches and tap "I
-   bought it" or "Skip," PricePilot learns your habits (how big a discount you wait for, which
-   categories you care about) and folds that into future advice. Over time the verdicts get more
-   personal.
+From the user’s perspective the flow is simple:
 
-You can also track the same item at several stores on one card, and PricePilot surfaces the best
-current price so you buy from the right place at the right time.
+1. Sign up and open the Market Watch dashboard.
+2. Paste a URL and a natural-language target, then hit **Watch it**.
+3. The card appears immediately as “checking,” then fills in with title, price, sparkline, and verdict.
+4. Optionally click **Add store to compare** and paste the same product on another retailer — PricePilot marks the best price.
+5. Tap **I bought it** or **Skip** so the app remembers your habits for next time.
+
+This maps directly to the challenge ideas: it sorts/triages “is this worth buying?”, drafts a clear decision, gathers prices in one place, and automates a recurring weekly chore.
 
 ## How You Built It
 
-I started from the challenge constraint — *one clear job, done well* — and resisted scope creep.
-The job: "watch a price and tell me when to buy." Everything else serves that.
+I started from the challenge rule — **one clear job, done well** — and scoped everything around “watch prices and decide Buy vs Wait.”
 
-The first real decision was extraction. My initial instinct was per-retailer scrapers, but those
-break constantly and would've eaten the whole weekend. Handing raw page text to Nova and asking for
-structured JSON turned out to be far more robust and let me support many stores with one code path.
+**Key decisions**
 
-The second decision was making it truly automatic. I used **Amazon EventBridge Scheduler** to fire
-a `checker` Lambda on a schedule; it sweeps every user's watches, re-checks prices, asks Nova for a
-fresh verdict, and sends alerts via **Amazon SES**. A separate `api` Lambda backs the dashboard.
+- **Nova instead of per-site scrapers.** Hand-coding Amazon, Best Buy, NVIDIA Marketplace, etc. would have burned the weekend. Fetching the page and asking Amazon Nova (via Amazon Bedrock) for structured JSON (title, price, currency) turned out more flexible.
+- **Natural-language setup.** Users shouldn’t fill a form of dropdowns. Nova turns *“alert me under $300”* into a target price and intent.
+- **Async price reads.** API Gateway has a hard ~30s limit. Protected sites (and JS-rendered prices) can take longer, so creating a watch returns instantly and a background Lambda does the scrape + Nova extraction.
+- **Smart verdicts, not dumb thresholds.** Hitting a target isn’t always a good buy. Nova sees history *and* a per-user memory summary before saying Buy Now or Wait.
+- **Cross-store compare.** One watch can hold multiple retailer URLs; PricePilot picks the best current price.
+- **Per-user memory.** Buy/skip decisions update a short memory profile in DynamoDB that future verdicts use as context.
 
-The biggest challenge was reliability: some sites block server-side requests or render prices with
-JavaScript. I addressed it by sending a realistic User-Agent, gracefully skipping a source when it
-fails (so one bad store doesn't sink the whole watch), and letting users add an alternate store
-URL. I also kept the Lambdas dependency-free (Python standard library only) so there's no build
-step and cold starts stay quick.
+**Challenges and how I solved them**
 
-The last piece was memory. I store a short natural-language summary per user in DynamoDB and pass it
-to Nova as context on every verdict; after each decision, Nova condenses the new event back into
-that summary. It's a lightweight pattern that makes the app feel like it genuinely knows you.
+- **CORS / auth on OPTIONS.** A catch-all `ANY` route made Cognito block browser preflights. Fix: route only GET/POST/DELETE so API Gateway handles OPTIONS without auth.
+- **Anti-bot / JS pages.** Plain fetches failed on many retailers. I added ScraperAPI (with render + premium escalation) and still respect each site’s `robots.txt`.
+- **Hallucinated or missing prices.** Extraction uses markup price hints plus Nova; if no public price can be verified, the UI shows “NO PRICE” instead of guessing forever behind a timeout.
+- **Empty sparklines.** Early cards with one price point drew nothing. The frontend now always renders a sparkline (flat line for a single check; real slope as history grows).
+
+The frontend is a Market Watch style dashboard (filters, ticker, verdict cards). Auth is Amazon Cognito (email/password + verification). Infrastructure is one AWS SAM template.
 
 ## AWS Services Used / Architecture Overview
 
-- **Amazon Bedrock (Amazon Nova Lite):** natural-language target parsing, any-store price/name
-  extraction, and the personalized Buy/Wait verdicts.
-- **AWS Lambda:** two functions — `api` (dashboard backend) and `checker` (the scheduled sweep).
-- **Amazon EventBridge Scheduler:** triggers the `checker` automatically — this is what makes it a
-  hands-off automation rather than a manual tool.
-- **Amazon DynamoDB:** stores each user's watches, price history, and memory profile.
-- **Amazon SES:** sends the deal-alert emails.
-- **Amazon Cognito:** per-user accounts via the Hosted UI, with a JWT authorizer on the API so each
-  person's data and memory stay private.
-- **Amazon API Gateway (HTTP API):** the authenticated endpoints.
-- **Amazon S3 + CloudFront:** host the static dashboard over HTTPS.
-- **AWS SAM:** one template deploys the whole stack.
+| Service | Role |
+| --- | --- |
+| **Amazon Bedrock (Amazon Nova Lite)** | Parse NL targets, extract product facts from pages, generate Buy/Wait verdicts, update memory |
+| **AWS Lambda** | `api` (dashboard backend) and `checker` (scheduled + on-demand price sweeps) |
+| **Amazon EventBridge Scheduler** | Daily automatic re-check of every watch — the “hands-off” trigger |
+| **Amazon DynamoDB** | Watches, price history, per-user memory |
+| **Amazon SES** | Deal-alert emails when a watch newly becomes a buy |
+| **Amazon Cognito** | Sign-up / sign-in; JWT authorizer on the API |
+| **Amazon API Gateway (HTTP API)** | Authenticated REST endpoints |
+| **Amazon S3 + CloudFront** | Static app hosting / alternate CDN path |
+| **AWS SAM** | Infrastructure as code for the whole stack |
 
-**Flow:** Browser → Cognito sign-in → API Gateway (JWT) → `api` Lambda → Nova + DynamoDB. On a
-schedule, EventBridge → `checker` Lambda → Nova + DynamoDB + SES.
+**How the agent / checker is triggered**
+
+1. **Interactive:** User adds a watch or clicks Check now → `api` Lambda queues work → asynchronously invokes `checker`.
+2. **Automatic:** EventBridge Scheduler fires `checker` on a schedule (default daily) with no user action.
+
+```
+Browser (dashboard)
+   │ Cognito JWT
+   ▼
+API Gateway ──► Lambda: api ──► Bedrock Nova + DynamoDB
+                     │
+                     └──(async)──► Lambda: checker ──► fetch page ──► Nova
+EventBridge (daily) ─────────────► Lambda: checker ──► DynamoDB + SES email
+```
+
+*(Mermaid diagram also available in the repo at `docs/architecture.md`.)*
 
 ## What You Learned
 
-The biggest lesson was that a multimodal LLM can *replace* brittle glue code. Reframing "scrape the
-price" as "ask Nova to read the page" removed an entire category of maintenance and made the app
-work across sites I never hand-coded for. I also learned how clean the Converse API is for getting
-structured JSON back, and how little it takes to add real personalization — a small text "memory"
-field plus one extra prompt turns a generic tool into something that adapts per user. On the AWS
-side, EventBridge Scheduler + Lambda made "runs on its own" almost trivial, and wiring Cognito's JWT
-authorizer straight into an HTTP API meant per-user security with essentially no auth code of my
-own. Finally, SAM kept a fairly rich architecture (nine services) reproducible in a single
-`sam deploy`.
+I learned that for this class of problem, **Bedrock/Nova is most valuable as reliable structure extraction and judgment**, not as a chatbot wrapper. Asking for JSON (title, price, verdict) kept the app demoable and testable.
+
+I also learned operational AWS details that don’t show up in tutorials until you ship: CORS + JWT authorizers, API Gateway timeouts vs long scrapes, SES sandbox vs production, and the difference between “it works in `curl`” and “it works in the browser.”
+
+Personalization was surprisingly cheap: a short memory string in DynamoDB, passed into the verdict prompt and refreshed after buy/skip, made recommendations feel less generic without building a full ML pipeline.
+
+Finally, Free Tier + SAM made it realistic to stand up Cognito, DynamoDB, Lambda, EventBridge, SES, and Bedrock in one weekend and still keep the product focused on one annoying task.
 
 ## Link to App or Repo
 
-- **Live dashboard:** https://dxhalccq20hsa.cloudfront.net
-- **Repository:** https://github.com/sivaabishikth2025-byte/pricepilot
+- **Live app:** https://priceplot.netlify.app  
+- **Public repository:** https://github.com/sivaabishikth2025-byte/pricepilot  
+- **AWS region:** us-east-1 (SAM stack `pricepilot`)
 
-> Deployed on AWS (us-east-1). Sign up with an email on the dashboard to try it: add a product URL,
-> type a plain-English target like *"alert me under $250"*, and hit **Check now** to see the price
-> history and Buy/Wait verdict update live.
+**How to try it:** Create an account → paste a product URL → type something like *“alert me under $400”* → Watch it. Use **Add store to compare** for a second retailer. Use **Check now** to refresh; click **I bought it** / **Skip** to teach memory.
+
+---
+
+### Copy-paste checklist before you publish on Builder Center
+
+- [ ] Title includes the exact challenge phrase required on the submission page  
+- [ ] Tag set to whatever the page requires (`apps` and/or `#productivity`)  
+- [ ] Article is 500+ words and includes all five sections above  
+- [ ] Live link opens without login walls on the marketing shell (sign-in is expected for watches)  
+- [ ] Repo is public and README/article match the deployed app  
