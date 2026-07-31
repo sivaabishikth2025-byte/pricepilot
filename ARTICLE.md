@@ -62,31 +62,62 @@ I sketched the loop first: **intent → extract → history → verdict → aler
 
 ## AWS Services Used / Architecture Overview
 
-| AWS service | What it does in PricePilot |
+PricePilot is a small serverless loop: **authenticate → accept intent → read the product page → judge the deal → remember the user → notify when it matters.** Amazon Nova is the judgment layer; the rest of AWS is the plumbing that makes it run without me babysitting tabs.
+
+### AWS services used
+
+| Service | Why it’s in the stack |
 | --- | --- |
-| **Amazon Bedrock (Amazon Nova Lite)** | Parses natural-language targets, extracts product facts from page text, produces Buy/Wait verdicts, rewrites per-user memory |
-| **AWS Lambda** | `api` serves the dashboard; `checker` re-reads prices and sends alerts |
-| **Amazon EventBridge Scheduler** | Triggers `checker` on a schedule — the automatic heartbeat |
-| **Amazon DynamoDB** | Watches, price history, memory profiles |
-| **Amazon SES** | Email when a watch newly becomes a Buy |
-| **Amazon Cognito** | Accounts + JWT for the API |
-| **Amazon API Gateway (HTTP API)** | Authenticated endpoints |
-| **Amazon S3 + CloudFront** | Static hosting path for the app assets |
-| **AWS SAM** | One-template deploy of the stack |
+| **Amazon Bedrock (Amazon Nova Lite)** | The “brain”: parses plain-English targets (*“alert me under $250”*), extracts title/price from fetched pages, returns Buy Now / Wait + confidence + reason, and rewrites each user’s short memory profile |
+| **AWS Lambda (`api`)** | Dashboard backend — create watches, add compare URLs, decisions, memory reads; queues long work so the browser never waits on a 40–90s scrape |
+| **AWS Lambda (`checker`)** | The agent worker — re-fetches every source, updates history, asks Nova for a fresh verdict, emails via SES when a watch newly becomes a Buy |
+| **Amazon EventBridge Scheduler** | Hands-off trigger — fires `checker` on a schedule (daily by default) so watches keep updating when nobody is online |
+| **Amazon DynamoDB** | Per-user watches, multi-store sources, price history, and memory profiles |
+| **Amazon Cognito** | Sign-up / sign-in; JWT authorizer on the API so one user’s memory and watches stay private |
+| **Amazon API Gateway (HTTP API)** | Authenticated REST surface the Market Watch UI calls |
+| **Amazon SES** | Transactional deal-alert email when the verdict flips to Buy |
+| **Amazon S3 + CloudFront** | Static app asset hosting path (alongside the public Netlify URL) |
+| **AWS SAM** | Single template that deploys roles, tables, functions, API, Cognito, and the schedule together |
 
-### How the checker / “agent” is triggered
+### Architecture overview
 
-Two paths, same Lambda:
+```mermaid
+flowchart LR
+  U[Browser<br/>Market Watch UI]
+  COG[Amazon Cognito<br/>JWT]
+  APIGW[API Gateway<br/>HTTP API]
+  API[Lambda: api]
+  CHK[Lambda: checker]
+  EB[EventBridge Scheduler<br/>daily]
+  BR[Bedrock · Nova Lite]
+  DDB[(DynamoDB<br/>watches + memory)]
+  SES[Amazon SES]
 
-1. **User-driven:** Creating a watch, adding a compare URL, or clicking **Check now** → `api` invokes `checker` asynchronously.
-2. **Hands-off:** EventBridge Scheduler fires `checker` daily across all watches, updates history/verdicts, and SES emails on a newly actionable Buy.
-
+  U -->|sign in| COG
+  U -->|Bearer token| APIGW --> API
+  API --> BR
+  API --> DDB
+  API -.->|async invoke| CHK
+  EB -->|schedule| CHK
+  CHK --> BR
+  CHK --> DDB
+  CHK -->|Buy alert| SES --> U
 ```
-Browser ──Cognito JWT──► API Gateway ──► Lambda: api ──► Nova + DynamoDB
-                              │
-                              └── async ──► Lambda: checker ──► fetch + Nova
-EventBridge (schedule) ─────────────────► Lambda: checker ──► DynamoDB + SES
-```
+
+**Interactive path:** Browser authenticates with Cognito → calls API Gateway → `api` Lambda talks to Nova + DynamoDB. Creating a watch, adding a store to compare, or hitting **Check now** also **asynchronously invokes** `checker` so page fetches that take longer than API Gateway’s limit still finish.
+
+**Automatic path:** EventBridge Scheduler invokes the **same** `checker` Lambda on a cadence. No user click required — history grows, verdicts refresh, and SES fires only when a watch *newly* becomes worth buying.
+
+### How the agent is triggered
+
+In this app the “agent” is the `checker` Lambda (plus Nova inside it). It is triggered in exactly two ways:
+
+1. **On demand (user-driven)** — `api` calls `lambda:Invoke` with `InvocationType=Event` after watch create / add-source / check-now.
+2. **On a schedule (system-driven)** — EventBridge Scheduler rule created by SAM (`rate(1 day)` by default) targets `checker` directly.
+
+That dual trigger is intentional: demos stay snappy with **Check now**, and the annoying weekly task stays solved when you forget the app exists.
+
+*(Architecture diagram image for Builder Center upload: `docs/pricepilot-architecture.png` in the repo.)*
 
 ## What You Learned
 
