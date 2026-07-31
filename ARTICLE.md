@@ -50,29 +50,73 @@ In short: an automated deal radar with an explainable Buy/Wait policy, not a wis
 
 ## How You Built It
 
-The build order was inverted from a typical weekend demo: lock the agent loop first, then wrap a UI around something that already produced correct state.
+The challenge asks for three things in this section: the development process, the key decisions, and the challenges plus how they were fixed. Here is that build story in order.
 
-Everything hangs off one pipeline — **parse intent → fetch pages → extract facts → append history → judge → notify on change**. SAM went in early so deploy friction couldn’t quietly veto design. The HTTP surface stayed small (`/watches`, check, sources, decision, memory) until that loop returned real Buy/Wait on live retail HTML. Only then did the Market Watch shell get polish.
+### Development process
 
-### Where the model sits
+I did not start with a dashboard mock. I started by writing down the job the system had to finish without me:
 
-Nova is not a co-pilot in the UI. It is four narrow Converse calls with low temperature and strict shapes: intent → structured watch fields; cleaned page text + markup price candidates → title/price/stock; history + preference summary → Buy/Wait + confidence + reason; buy/skip events → a ≤100-word profile rewrite. If extraction can’t defend a number, the watch goes `unavailable` — silence beats a confident wrong price.
+1. Take a product URL and a plain-English target (“alert me under $300”).
+2. Fetch the live page and extract the real selling price and title.
+3. Store that price on a history series so today’s number has context.
+4. Ask Nova whether this is a Buy or a Wait, given history and how I tend to shop.
+5. Email me only when that judgment actually changes in my favor.
+6. Repeat on a schedule so the weekly tab-refresh ritual dies.
 
-Per-retailer CSS scrapers were rejected on purpose. Selectors die weekly. The path is fetch (direct, then ScraperAPI render, then premium escalation on hard domains), strip noise, harvest `og:` / price-like candidates, let Nova reconcile the selling price, honor `robots.txt`. Compare is a data-model choice, not a second product: one watch owns `sources[]`, and every run collapses them to `bestPrice` / `bestStore` before judgment.
+Once that loop was clear, I mapped each step onto AWS and locked infrastructure in **AWS SAM** (`template.yaml`) before polishing UI. The stack creates two Lambdas (`api` and `checker`), two DynamoDB tables (`Watches`, `Memory`), an HTTP API with a Cognito JWT authorizer, EventBridge Scheduler for the daily sweep, and IAM roles for Bedrock, SES, DynamoDB, and async Lambda invoke. Deploying early meant every design choice had to survive a real CloudFormation deploy, not a laptop demo.
 
-### The seam that actually mattered
+With the stack standing, I built the shared Python modules under `app/common/`:
 
-API Gateway’s ~30s ceiling and JS-rendered product pages do not coexist politely. Create/check/sources therefore **persist + async-invoke** the `checker` (`InvocationType=Event`) and leave the dashboard polling `status`. The same `checker` is what EventBridge hits on the daily schedule — one worker, two triggers — so “Check now” and the overnight sweep cannot diverge.
+- `fetch.py` — download and clean product HTML (and escalate through a JS-render provider when a store blocks plain HTTP).
+- `bedrock.py` — four narrow Nova calls via the Bedrock Converse API (intent, extract, verdict, memory rewrite).
+- `db.py` / `memory.py` — DynamoDB access for watches and the per-user preference summary.
+- `watcher.py` — the create/refresh lifecycle that ties fetch → extract → history → verdict together.
 
-Preference personalization stayed deliberately small: a short DynamoDB summary rewritten after decisions, not a retrieval stack. Enough to bias later verdicts; cheap enough to inspect when a judgment feels wrong.
+Then I wired the HTTP surface in `api.py`: create a watch, list watches, force a check, add a compare source, record a buy/skip decision, read memory. After create → check → verdict worked end-to-end with `curl` and CloudWatch logs, I built the Market Watch frontend (vanilla JS) against the real Cognito pool and API — ticker, filters, sparklines, multi-store compare — and hosted the UI at [priceplot.netlify.app](https://priceplot.netlify.app).
 
-### What broke in production and what we changed
+Last step was making the always-on path real: EventBridge Scheduler invokes `checker` on a cadence (default daily). The same `checker` code path also runs when the API asks for an on-demand refresh, so scheduled automation and interactive “Check now” cannot drift apart.
 
-The first “works in curl, dead in the browser” failure was CORS: `ANY /{proxy+}` hung the JWT authorizer on `OPTIONS`. Explicit GET/POST/DELETE routes fixed preflight; path parsing stopped relying on `{proxy+}` parameters.
+### Key decisions
 
-Plain fetches died on anti-bot walls; render + premium escalation unblocked real listings, with per-source soft-fail so one dead retailer doesn’t poison the watch. Sparklines that looked empty on a single history point were a trust bug as much as a chart bug — draw the point, then grow slope.
+**Amazon Nova does four jobs with contracts, not a free-form chat.**  
+Every Bedrock call returns a tight shape: intent → `{ target_price, intent, note }`; extract → `{ title, price, currency, in_stock }`; verdict → `{ decision, confidence, reason }`; memory → a short preference paragraph. Temperature is `0.0`. That made the agent testable: if the JSON is wrong, the bug is in one prompt or one parser, not in a wandering conversation.
 
-The quietest outage was SES: Cognito email and the verified identity differed only by casing, sandbox treated them as different recipients, and the app claimed it had alerted while nothing arrived. Candidate fallback to the verified mailbox casing plus an explicit `SES alert sent` log line closed that gap.
+**No hand-written CSS selectors per retailer.**  
+Writing Amazon-vs-NVIDIA scrapers would have burned the weekend and broken next month. Instead the pipeline fetches HTML, strips scripts/styles, pulls markup hints (`og:title`, price-like candidates), and lets Nova reconcile the selling price from cleaned text. `robots.txt` is checked before fetch. When a site needs JavaScript or fights bots, the fetch layer escalates to a render provider (including premium when a normal render returns no usable price) and still fails soft per source so one dead store does not kill the whole watch.
+
+**API Gateway stays fast; page intelligence runs async.**  
+HTTP API has a hard ~30s timeout. Protected product pages often take longer. So `POST /watches`, `POST /watches/{id}/check`, and `POST /watches/{id}/sources` write state immediately (`status: checking`), then asynchronously invoke the `checker` Lambda (`InvocationType=Event`, 300s timeout). The UI polls until the watch leaves `checking`. That split is what made NVIDIA-class pages work without the browser seeing a gateway timeout.
+
+**One checker, two triggers.**  
+Interactive demos and production automation share `checker.py`. User-driven events pass `{ userId, watchId }`. The schedule passes an empty/sweep payload and the function walks every watch. Same extract → history → verdict → SES path either way.
+
+**Memory is a short DynamoDB summary, not a vector database.**  
+After a buy or skip, Nova rewrites a ≤100-word profile of that user’s discount tolerance. The next verdict prompt includes that summary. It is cheap, inspectable in the console, and enough to stop the agent from treating every soft discount like a crisis.
+
+**Compare lives inside the watch, not as a second product.**  
+A watch owns `sources[]` (store, URL, price, image, errors), plus `bestPrice` / `bestStore`, `history[]`, and `verdict`. “Add store to compare” appends a source and re-runs the checker. The judgment is always about the market, not whichever tab I opened last.
+
+### Challenges and how we overcame them
+
+**Challenge: browser “Failed to fetch” while `curl` worked.**  
+Root cause: an `ANY /{proxy+}` route put the Cognito JWT authorizer on CORS `OPTIONS` preflight. Browsers never sent a token on OPTIONS, so the preflight died and the real request never ran.  
+Fix: declare explicit GET/POST/DELETE routes so API Gateway answers OPTIONS without auth; parse `watchId` from the path in the Lambda instead of relying on `{proxy+}` path parameters.
+
+**Challenge: create/check timed out on hard retail pages.**  
+Root cause: API Gateway’s 30s ceiling vs. JS-rendered / anti-bot pages that need longer fetch + Bedrock extract.  
+Fix: persist the watch first, async-invoke `checker` with a 300s timeout, return `checking` to the client, and poll. EventBridge uses that same long-running worker for the daily sweep.
+
+**Challenge: pages returned anti-bot shells or empty prices.**  
+Root cause: plain HTTP fetch got challenge HTML; early extraction trusted noisy text.  
+Fix: escalate fetch through JS render / premium when needed; feed Nova markup price candidates alongside cleaned text; mark the source `unavailable` when nothing trustworthy appears instead of inventing a number; keep other sources on the watch alive if one fails.
+
+**Challenge: SES “sent” in the app but no inbox mail.**  
+Root cause: Cognito stored `sivaabishikth2025@gmail.com` while the SES sandbox identity was verified as `Sivaabishikth2025@gmail.com`. Case-sensitive identity checks rejected the send even though it was the same mailbox.  
+Fix: try recipient casing variants when the mailbox matches the verified sender; verify both identities; log an explicit `SES alert sent` line with the real subject so CloudWatch proves delivery attempts.
+
+**Challenge: single-point history made sparklines look broken.**  
+Root cause: chart code assumed a series; a brand-new watch has one point.  
+Fix: pad/layout so one point still draws, then the line gains slope as scheduled checks append history.
 
 ## AWS Services Used
 
