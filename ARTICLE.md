@@ -98,25 +98,20 @@ A watch owns `sources[]` (store, URL, price, image, errors), plus `bestPrice` / 
 
 ### Challenges and how we overcame them
 
-**Challenge: browser “Failed to fetch” while `curl` worked.**  
-Root cause: an `ANY /{proxy+}` route put the Cognito JWT authorizer on CORS `OPTIONS` preflight. Browsers never sent a token on OPTIONS, so the preflight died and the real request never ran.  
-Fix: declare explicit GET/POST/DELETE routes so API Gateway answers OPTIONS without auth; parse `watchId` from the path in the Lambda instead of relying on `{proxy+}` path parameters.
+**The alert that cries wolf.**  
+Anyone who has watched a product for weeks knows the failure mode: a bot that emails every tiny dip trains you to ignore it, which is worse than having no bot. Crossing “under $300” once is not the same as *this is actually a good moment to buy*. We treated notification as a state-change problem, not a scrape-complete problem — SES only fires when the verdict newly becomes Buy, or the price newly crosses the target. Quiet nights on the schedule are a feature. The dashboard can still show history updating without filling the inbox.
 
-**Challenge: create/check timed out on hard retail pages.**  
-Root cause: API Gateway’s 30s ceiling vs. JS-rendered / anti-bot pages that need longer fetch + Bedrock extract.  
-Fix: persist the watch first, async-invoke `checker` with a 300s timeout, return `checking` to the client, and poll. EventBridge uses that same long-running worker for the daily sweep.
+**A price without a story is useless.**  
+$379 on a Tuesday means nothing if you don’t remember last month’s floor. Early versions could extract a number and still leave you in the same emotional spot as refreshing the tab yourself. The fix was forcing every judgment through history: append the point, draw the trajectory, and make Nova argue from that series plus your target — not from a single screenshot of the page. Buy/Wait had to come with a reason you could disagree with, or it wasn’t judgment.
 
-**Challenge: pages returned anti-bot shells or empty prices.**  
-Root cause: plain HTTP fetch got challenge HTML; early extraction trusted noisy text.  
-Fix: escalate fetch through JS render / premium when needed; feed Nova markup price candidates alongside cleaned text; mark the source `unavailable` when nothing trustworthy appears instead of inventing a number; keep other sources on the watch alive if one fails.
+**The same kit lives on three URLs.**  
+Manufacturer page, marketplace listing, reseller “deal” — which one is real? Tracking them as three separate watches recreated the tab chaos I was trying to escape. We modeled comparison as one watch with many sources: every store is re-read, ranked into `bestPrice` / `bestStore`, and the verdict is about the market. If one retailer walls off or goes dark, the others keep the watch honest instead of declaring the whole product dead.
 
-**Challenge: SES “sent” in the app but no inbox mail.**  
-Root cause: Cognito stored `sivaabishikth2025@gmail.com` while the SES sandbox identity was verified as `Sivaabishikth2025@gmail.com`. Case-sensitive identity checks rejected the send even though it was the same mailbox.  
-Fix: try recipient casing variants when the mailbox matches the verified sender; verify both identities; log an explicit `SES alert sent` line with the real subject so CloudWatch proves delivery attempts.
+**Retail pages do not want to be read by machines.**  
+This is the unglamorous truth of any price agent: public HTML is often a challenge wall, a JS shell, or a price that only appears after render. Building brittle CSS scrapers per store would have owned the weekend and aged overnight. We bet on fetch escalation plus Nova reconciling cleaned text and markup hints, and on failing soft — `unavailable` beats a confident wrong number. Honesty when the web won’t cooperate mattered more than pretending every URL works forever.
 
-**Challenge: single-point history made sparklines look broken.**  
-Root cause: chart code assumed a series; a brand-new watch has one point.  
-Fix: pad/layout so one point still draws, then the line gains slope as scheduled checks append history.
+**Speed for the human, patience for the agent.**  
+Clicking “watch this” should feel instant. Reading a hostile product page and asking Bedrock for a verdict does not. If those share one timeout, demos die on the hardest sites — exactly the boards people actually care about. Splitting a fast API from an async checker (and letting EventBridge hit that same worker later) is how the product stays responsive *and* still does the weekly chore while you’re offline.
 
 ## AWS Services Used
 
