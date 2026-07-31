@@ -231,20 +231,20 @@ Failure modes are deliberate: extraction miss → `unavailable`; Bedrock blip on
 
 ## What You Learned
 
-**Amazon Bedrock + Amazon Nova Lite as callable agent stages.**  
-I had used LLMs before; what was new here was wiring Nova through the **Bedrock Converse API** as four production stages — intent parse, page extract, Buy/Wait verdict, memory rewrite — each with a fixed JSON/text contract and `temperature=0.0`. The skill was not “prompting,” it was treating the model like a typed worker behind IAM (`bedrock:InvokeModel`), with coerce-and-fail-soft around every response so DynamoDB never stores a hallucinated price.
+**Nova earns more as four sealed contracts than as one clever prompt.**  
+The useful Bedrock move was pinning Converse to intent → extract → verdict → memory rewrite — hard output shapes, zero temperature, coerce before any DynamoDB write. Model drift becomes a failed stage in logs, not a chat that vaguely feels wrong. That pattern travels to any agent that mutates state.
 
-**EventBridge Scheduler as the always-on half of a dual-trigger agent.**  
-I knew cron-shaped jobs; what I locked in on this challenge was **Amazon EventBridge Scheduler** (`ScheduleV2` in SAM) invoking the same `checker` Lambda that the API async-invokes for “Check now.” That service-level pattern — one worker, schedule + event — is what turned a demo refresh into an agent that still runs when the browser is closed. The approach discovery: always-on is a trigger graph, not a longer system prompt.
+**EventBridge + async invoke is the agent topology.**  
+Scheduler and `InvocationType=Event` as two edges into one `checker` beat “build the demo, bolt on cron later.” Same fetch → Bedrock → history → SES path for on-demand and always-on. Dual-trigger workers beat dual codebases.
 
-**SAM + HTTP API + Cognito JWT as a control plane.**  
-Shipping the whole backend as one **AWS SAM / CloudFormation** stack forced a cleaner split than ad-hoc console clicking: Cognito issues the JWT, API Gateway authorizes, `api` Lambda stays under the gateway timeout, DynamoDB keys by `sub`. The hard skill was designing that plane so CORS preflight stays unauthenticated while real methods stay locked — without which the Netlify UI and the AWS edge never agree.
+**Gateway timeout is an architecture constraint.**  
+Hostile HTML plus Bedrock extraction will not fit under the HTTP API ceiling. A fast authenticated control plane that only enqueues work, and a long-timeout worker that owns the sensor loop, is what keeps protected retailers in scope. Polling `checking` is fine; one-request-does-everything is not.
 
-**SES as part of agent correctness, not “email later.”**  
-**Amazon SES** sat on the critical path of “did the agent actually report back?” Learning (the non-beginner version): sandbox identity, From/To rules, and delivery logging are agent semantics. We only send when a watch *newly* becomes Buy or *newly* crosses target, then log `SES alert sent` with the subject. Without that policy, a daily EventBridge sweep is just spam infrastructure with a Bedrock receipt.
+**Partial observation beats per-site scrapers on a weekend clock.**  
+Escalate render, reconcile with Nova, mark `unavailable`, keep sibling sources alive. Cross-store `bestPrice` only stays honest when failure is local to a source — treating the public web as a lossy sensor, not a database.
 
-**Approach: unreliable web sensor + explainable judgment.**  
-The durable approach from the weekend: escalate fetch when HTML is a challenge shell, let Nova reconcile cleaned text and markup candidates, fail per-source to `unavailable`, judge from history + compact memory, interrupt only on state change. Skills that compound: partial-observation design, alert idempotency, and keeping product scope tied to one loop — watch → judge → notify — so the AWS surface area stays coherent.
+**Alert policy is agent logic.**  
+SES is cheap to call and expensive to get wrong. Encode *newly* Buy / *newly* under target before send, prove delivery in logs. Messaging identity sits on the correctness path next to the verdict, or a daily schedule is just reputation damage with a Bedrock receipt.
 
 ## Link to App or Repo
 
